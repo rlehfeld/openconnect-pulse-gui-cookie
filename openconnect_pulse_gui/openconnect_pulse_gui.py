@@ -36,7 +36,7 @@ class PulseLoginView:
         verbose=False,
         cookies=None,
         verify=True,
-        session_cookie_name="DSID",
+        session_cookie_name=("DSID", "DSDID")
     ):
         self._window = Gtk.Window()
 
@@ -47,10 +47,12 @@ class PulseLoginView:
 
         self.closed = False
         self.user_closed = False
-        self.success = False
         self.verbose = verbose
-        self.auth_cookie = None
-        self._session_cookie_name = session_cookie_name
+        self.auth_cookies = set()
+        if isinstance(session_cookie_name, str):
+            session_cookie_name = session_cookie_name,
+        self._session_cookie_name = set(session_cookie_name)
+        self._detected_session_cookies = set()
 
         self._ctx = WebKit2.WebContext.get_default()
         if not verify:
@@ -82,6 +84,10 @@ class PulseLoginView:
             self._webview.load_html(html, uri)
         else:
             self._webview.load_uri(uri)
+
+    @property
+    def success(self):
+        return self._detected_session_cookies == self._session_cookie_name
 
     def _user_close(self, *args, **kwargs):
         self.user_closed = True
@@ -168,14 +174,15 @@ class PulseLoginView:
         cookies = source_object.get_cookies_finish(res)
         # print(uri)
         for cookie in cookies:
-            name = cookie.get_name()
-            if name == self._session_cookie_name:
-                if not self.success:
+            name = str(cookie.get_name())
+            missing = self._session_cookie_name - self._detected_session_cookies
+            if name in missing:
+                self.auth_cookies.add(cookie)
+                if len(missing) == 1:
                     # Only call destroy once
-                    self.auth_cookie = cookie
-                    self.success = True
                     log.info("Got auth cookie")
                     self._window.destroy()
+                self._detected_session_cookies.add(name)
 
 
 def parse_args(args=None, prog=None):
@@ -186,7 +193,9 @@ def parse_args(args=None, prog=None):
     )
     p.add_argument(
         "--session-cookie-name",
-        default="DSID",
+        type=str,
+        nargs="+",
+        default=["DSID", "DSDID"],
         help=argparse.SUPPRESS,  # "Name of the session cookie (default: %(default)s)"
     )
     x = p.add_mutually_exclusive_group()
@@ -234,10 +243,13 @@ def parse_args(args=None, prog=None):
     return p, args
 
 
-def print_cookie(server, authcookie):
-    name=authcookie.get_name()
-    value=authcookie.get_value()
-    print(f'{name}={value}')
+def print_cookies(server, authcookies):
+    print(
+        "; ".join(
+            f"{cookie.get_name()}={cookie.get_value()}"
+            for cookie in authcookies
+        )
+    )
 
 
 def saml_thread(jobQ, returnQ, closeEvent):
@@ -265,7 +277,7 @@ def saml_thread(jobQ, returnQ, closeEvent):
                 }
             )
         else:
-            returnQ.put({"auth_cookie": slv.auth_cookie})
+            returnQ.put({"auth_cookies": slv.auth_cookies})
 
 
 def main(prog=None):
@@ -309,8 +321,8 @@ def main(prog=None):
                 continue
 
             # extract response and print to command-line
-            print_cookie(
-                args.server, ret["auth_cookie"]
+            print_cookies(
+                args.server, ret["auth_cookies"]
             )
             break
             
